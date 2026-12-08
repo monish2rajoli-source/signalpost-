@@ -1,0 +1,208 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function userParentExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // Validation Blueprints (Pillar 2 - synchronized with firebase-blueprint.json)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'ownerId', 'email', 'theme', 'plan', 'digestTime', 'timezone',
+        'outputLanguage', 'interval', 'notificationsEnabled', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'email', 'displayName', 'theme', 'plan', 'digestTime', 'timezone',
+        'outputLanguage', 'interval', 'notificationsEnabled', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+      data.theme in ['dark', 'light'] &&
+      data.plan in ['free', 'pro', 'premium'] &&
+      data.digestTime is string && data.digestTime.size() >= 1 && data.digestTime.size() <= 16 &&
+      data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64 &&
+      data.outputLanguage is string && data.outputLanguage.size() >= 1 && data.outputLanguage.size() <= 40 &&
+      data.interval in ['6h', '12h', '24h'] &&
+      data.notificationsEnabled is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDailyDigest(data) {
+      return data.keys().hasAll([
+        'ownerId', 'dateKey', 'windowLabel', 'header', 'source', 'summaryText',
+        'worthyCount', 'neededCount', 'noiseCount', 'spamCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'dateKey', 'windowLabel', 'header', 'source', 'summaryText',
+        'worthyCount', 'neededCount', 'noiseCount', 'spamCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 16 &&
+      data.windowLabel is string && data.windowLabel.size() >= 1 && data.windowLabel.size() <= 80 &&
+      data.header is string && data.header.size() >= 1 && data.header.size() <= 160 &&
+      data.source in ['gmail', 'imap', 'otp-imap', 'imported', 'sample'] &&
+      data.summaryText is string && data.summaryText.size() <= 2000 &&
+      data.worthyCount is number && data.worthyCount >= 0 && data.worthyCount <= 1000 &&
+      data.neededCount is number && data.neededCount >= 0 && data.neededCount <= 1000 &&
+      data.noiseCount is number && data.noiseCount >= 0 && data.noiseCount <= 1000 &&
+      data.spamCount is number && data.spamCount >= 0 && data.spamCount <= 1000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDeadlineTask(data) {
+      return data.keys().hasAll([
+        'ownerId', 'title', 'sender', 'sourceEmailId', 'sourceSubject', 'category',
+        'priority', 'dueLabel', 'dueIso', 'completed', 'reminderMinutes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'title', 'sender', 'sourceEmailId', 'sourceSubject', 'category',
+        'priority', 'dueLabel', 'dueIso', 'completed', 'reminderMinutes', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+      data.sender is string && data.sender.size() >= 1 && data.sender.size() <= 160 &&
+      data.sourceEmailId is string && data.sourceEmailId.size() >= 1 && data.sourceEmailId.size() <= 128 &&
+      data.sourceSubject is string && data.sourceSubject.size() >= 1 && data.sourceSubject.size() <= 220 &&
+      data.category in ['assignment', 'payment', 'meeting', 'action'] &&
+      data.priority in ['critical', 'high', 'normal', 'low'] &&
+      data.dueLabel is string && data.dueLabel.size() >= 1 && data.dueLabel.size() <= 80 &&
+      data.dueIso is string && data.dueIso.size() >= 1 && data.dueIso.size() <= 40 &&
+      data.completed is bool &&
+      data.reminderMinutes is number && data.reminderMinutes >= 0 && data.reminderMinutes <= 10080 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidInboxChatMessage(data) {
+      return data.keys().hasAll([
+        'ownerId', 'role', 'text', 'sourceEmailIds', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'role', 'text', 'sourceEmailIds', 'createdAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.role in ['user', 'assistant'] &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+      data.sourceEmailIds is list && data.sourceEmailIds.size() <= 10 &&
+      (data.sourceEmailIds.size() == 0 || (data.sourceEmailIds[0] is string && data.sourceEmailIds[0].size() <= 128)) &&
+      data.createdAt is timestamp;
+    }
+
+    // 1. User Profile (PII strictly owner-only; no list access)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().plan == 'free' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().plan == existing().plan &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'theme', 'digestTime', 'timezone',
+          'outputLanguage', 'interval', 'notificationsEnabled', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && (resource == null || existing().ownerId == request.auth.uid);
+
+      // 2. Daily Digest History Subcollection
+      match /digests/{digestId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(digestId) &&
+          (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(digestId) &&
+          isValidDailyDigest(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userParentExists(userId);
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(digestId) &&
+          isValidDailyDigest(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'summaryText', 'worthyCount', 'neededCount', 'noiseCount', 'spamCount', 'updatedAt'
+          ]) &&
+          userParentExists(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(digestId) &&
+          (resource == null || existing().ownerId == request.auth.uid);
+      }
+
+      // 3. Deadlines & Reminders Subcollection
+      match /deadlines/{deadlineId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(deadlineId) &&
+          (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(deadlineId) &&
+          isValidDeadlineTask(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userParentExists(userId);
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(deadlineId) &&
+          isValidDeadlineTask(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().sourceEmailId == existing().sourceEmailId &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['reminderMinutes', 'priority', 'updatedAt'])
+          ) &&
+          userParentExists(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(deadlineId) &&
+          (resource == null || existing().ownerId == request.auth.uid);
+      }
+
+      // 4. Ask Your Inbox Chat History Subcollection (append-only or delete)
+      match /chats/{messageId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(messageId) &&
+          (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(messageId) &&
+          isValidInboxChatMessage(incoming()) &&
+          incoming().createdAt == request.time &&
+          userParentExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(messageId) &&
+          (resource == null || existing().ownerId == request.auth.uid);
+      }
+    }
+  }
+}

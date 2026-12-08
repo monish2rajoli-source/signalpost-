@@ -1,0 +1,6 @@
+{
+  "name": "SignalPost — Background Email Intelligence Agent",
+  "description": "Privacy-first read-only background email intelligence desktop app that classifies threads, masks sensitive data, surfaces urgent alerts, and delivers scheduled digests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

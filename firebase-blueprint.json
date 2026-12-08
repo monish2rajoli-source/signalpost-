@@ -1,0 +1,96 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile, theme, digest schedule, and subscription metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "plan": { "type": "string", "enum": ["free", "pro", "premium"] },
+        "digestTime": { "type": "string", "maxLength": 16 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "outputLanguage": { "type": "string", "maxLength": 40 },
+        "interval": { "type": "string", "enum": ["6h", "12h", "24h"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "theme", "plan", "digestTime", "timezone", "outputLanguage", "interval", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "DailyDigestRecord": {
+      "title": "DailyDigestRecord",
+      "description": "Metadata and summary of a generated email digest cycle (never stores raw email bodies).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 16 },
+        "windowLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "header": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "source": { "type": "string", "enum": ["gmail", "imap", "otp-imap", "imported", "sample"] },
+        "summaryText": { "type": "string", "maxLength": 2000 },
+        "worthyCount": { "type": "number" },
+        "neededCount": { "type": "number" },
+        "noiseCount": { "type": "number" },
+        "spamCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "dateKey", "windowLabel", "header", "source", "summaryText", "worthyCount", "neededCount", "noiseCount", "spamCount", "createdAt", "updatedAt"]
+    },
+    "DeadlineTask": {
+      "title": "DeadlineTask",
+      "description": "Extracted deadline, payment due date, assignment, or meeting linked to a source email.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "sender": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sourceEmailId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceSubject": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "category": { "type": "string", "enum": ["assignment", "payment", "meeting", "action"] },
+        "priority": { "type": "string", "enum": ["critical", "high", "normal", "low"] },
+        "dueLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dueIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "completed": { "type": "boolean" },
+        "reminderMinutes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "sender", "sourceEmailId", "sourceSubject", "category", "priority", "dueLabel", "dueIso", "completed", "reminderMinutes", "createdAt", "updatedAt"]
+    },
+    "InboxChatMessage": {
+      "title": "InboxChatMessage",
+      "description": "Ask Your Inbox conversation turn strictly isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "sourceEmailIds": { "type": "array", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "text", "sourceEmailIds", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and workspace preferences strictly readable/writable by owner only."
+    },
+    "/users/{userId}/digests/{digestId}": {
+      "schema": { "$ref": "#/entities/DailyDigestRecord" },
+      "description": "Historical daily AI email digest summaries owned by userId."
+    },
+    "/users/{userId}/deadlines/{deadlineId}": {
+      "schema": { "$ref": "#/entities/DeadlineTask" },
+      "description": "Extracted assignments, meetings, payments, and action deadlines linked to source emails."
+    },
+    "/users/{userId}/chats/{messageId}": {
+      "schema": { "$ref": "#/entities/InboxChatMessage" },
+      "description": "Ask Your Inbox AI chat history strictly scoped to userId."
+    }
+  }
+}
