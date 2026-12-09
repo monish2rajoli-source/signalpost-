@@ -1,0 +1,42 @@
+{
+  "appId": "app.signalpost.aibot",
+  "productName": "SignalPost AI Bot",
+  "directories": {
+    "output": "release"
+  },
+  "extraMetadata": {
+    "main": "electron/main.cjs"
+  },
+  "files": [
+    "electron/**/*",
+    "public/pwa-512x512.png",
+    "public/signalpost-logo.jpg",
+    "package.json"
+  ],
+  "win": {
+    "icon": "public/pwa-512x512.png",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "shortcutName": "SignalPost AI Bot"
+  },
+  "mac": {
+    "icon": "public/pwa-512x512.png",
+    "target": ["dmg"]
+  },
+  "linux": {
+    "icon": "public/pwa-512x512.png",
+    "target": ["AppImage"]
+  }
+}

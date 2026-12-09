@@ -14,6 +14,7 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LandingPageProps {
   theme: 'dark' | 'light';
@@ -189,8 +190,8 @@ export function LandingPage({
             </a>
           </nav>
 
-          {/* Right: Theme Icon + Single Primary CTA */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Right: Theme Icon + Install App + Single Primary CTA */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onToggleTheme}
@@ -199,6 +200,7 @@ export function LandingPage({
             >
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
+            <PWAInstallButton compact />
             <button
               type="button"
               onClick={onGetStarted}

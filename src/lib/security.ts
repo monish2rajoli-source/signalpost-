@@ -1,4 +1,4 @@
-import type { ConfidenceLevel } from './types';
+import type { ConfidenceLevel } from './types.ts';
 
 export interface MaskResult {
   masked: string;

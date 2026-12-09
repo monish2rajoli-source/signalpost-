@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SignalPost AI Bot</string>
+    <string name="title_activity_main">SignalPost AI Bot</string>
+    <string name="package_name">app.signalpost.aibot</string>
+    <string name="custom_url_scheme">app.signalpost.aibot</string>
+</resources>

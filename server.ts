@@ -14,7 +14,7 @@ import {
   stripActiveLinks,
   validateImapHost,
   validateWebhookUrl,
-} from './src/lib/security';
+} from './src/lib/security.ts';
 import {
   buildPlusForwardingAddress,
   classifySmtpError,
@@ -23,7 +23,7 @@ import {
   parseCollectorEnv,
   shouldAcceptCollectorMessage,
   validateSmtpHost,
-} from './src/lib/otpCollector';
+} from './src/lib/otpCollector.ts';
 import {
   deriveForwardingTag,
   generateSixDigitOtp,
@@ -31,17 +31,30 @@ import {
   signCollectorSessionToken,
   verifyCollectorSessionToken,
   verifyOtpHash,
-} from './src/server/otpAuth';
-import { defaultAiProvider, type AskInboxEmailContext } from './src/server/aiProvider';
-import { applySecurityAndUserRules } from './src/lib/digestEngine';
-import { parseEmlContent } from './src/lib/emlParser';
+} from './src/server/otpAuth.ts';
+import { defaultAiProvider, type AskInboxEmailContext } from './src/server/aiProvider.ts';
+import { signalPostBot } from './src/server/telegramBot.ts';
+import {
+  answerBotQuestionLocally,
+  formatTelegramDeadlines,
+  formatTelegramDigest,
+  formatTelegramHelp,
+  formatTelegramUnread,
+  formatTelegramUrgent,
+  parseBotCommand,
+  sanitizeForTelegram,
+  truncateTelegramMessage,
+  type BotEmailSummary,
+} from './src/lib/botEngine.ts';
+import { applySecurityAndUserRules } from './src/lib/digestEngine.ts';
+import { parseEmlContent } from './src/lib/emlParser.ts';
 import type {
   AgentConfig,
   ClassificationOverride,
   ClassifiedEmailItem,
   EmailAttachmentMeta,
   EphemeralEmailThread,
-} from './src/lib/types';
+} from './src/lib/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1619,6 +1632,326 @@ app.post('/api/webhook/send', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * Autonomous AI Bot runtime status (never exposes bot tokens or raw Chat IDs).
+ */
+app.get('/api/bot/status', (_req: Request, res: Response) => {
+  res.json(signalPostBot.getStatus());
+});
+
+/**
+ * Interactive AI Bot command console endpoint.
+ * Runs the exact same slash-command & AI Q&A engine used by the Telegram bot
+ * strictly against the caller's provided authorized or demo emails.
+ */
+app.post('/api/bot/simulate', async (req: Request, res: Response) => {
+  const rawText = String(req.body?.text || '').trim().slice(0, 600);
+  if (!rawText) {
+    res.status(400).json({ error: 'EMPTY_MESSAGE', message: 'Enter a bot command or question.' });
+    return;
+  }
+
+  const rawEmails = Array.isArray(req.body?.emails) ? req.body.emails : [];
+  const emails: BotEmailSummary[] = rawEmails.slice(0, 25).map((item: Record<string, unknown>, idx: number) => ({
+    id: String(item.id || `sim-${idx}`).slice(0, 80),
+    senderName: String(item.senderName || 'Unknown Sender').slice(0, 120),
+    senderEmail: String(item.senderEmail || '').slice(0, 120),
+    subject: String(item.subject || '(No Subject)').slice(0, 200),
+    receivedAt: String(item.receivedAt || new Date().toISOString()).slice(0, 40),
+    timeLabel: String(item.timeLabel || 'Recent').slice(0, 32),
+    unread: Boolean(item.unread),
+    category: String(item.category || 'Important').slice(0, 40),
+    priority:
+      item.priority === 'critical' ||
+      item.priority === 'high' ||
+      item.priority === 'low'
+        ? item.priority
+        : 'normal',
+    snippet: String(item.snippet || '').slice(0, 400),
+    aiSummary: String(item.aiSummary || item.snippet || '').slice(0, 450),
+    deadlineLabel: item.deadlineLabel ? String(item.deadlineLabel).slice(0, 80) : undefined,
+  }));
+
+  const parsed = parseBotCommand(rawText);
+  signalPostBot.recordConsoleSimulation(parsed.intent);
+
+  if (parsed.intent === 'start' || parsed.intent === 'help') {
+    const status = signalPostBot.getStatus();
+    res.json({
+      intent: parsed.intent,
+      reply: formatTelegramHelp(status.botUsername || undefined),
+      sourceEmailIds: [],
+      provider: 'bot-command',
+    });
+    return;
+  }
+
+  if (parsed.intent === 'status') {
+    const st = signalPostBot.getStatus();
+    const mailboxLine = st.linkedEmail
+      ? `${st.linkedEmail} (${st.linkedMode === 'gmail' ? 'Gmail OAuth' : st.linkedMode === 'imap' ? 'Read-Only IMAP' : 'Email OTP'})`
+      : st.mailboxConfigured
+      ? `${st.mailboxHint} (Server Fallback)`
+      : 'Not linked yet — sign in to SignalPost';
+    const reply = [
+      'SignalPost AI Bot Status',
+      `Telegram Bot: ${st.telegramConnected && st.botUsername ? `@${st.botUsername} (Online)` : st.telegramConfigured ? 'Connecting...' : 'Not configured yet (Simulator Active)'}`,
+      `Owner Chat Lock: ${st.chatIdConfigured ? st.chatIdHint : 'Not set'}`,
+      `Linked Email: ${mailboxLine}`,
+      `Autonomous Scheduler: ${st.paused ? 'PAUSED' : `Active every ${st.intervalMinutes} min`}`,
+      `AI Engine: ${st.aiConfigured ? defaultAiProvider.providerName : 'Local deterministic engine'}`,
+    ].join('\n');
+    res.json({
+      intent: parsed.intent,
+      reply,
+      sourceEmailIds: [],
+      provider: 'bot-command',
+    });
+    return;
+  }
+
+  if (parsed.intent === 'pause' || parsed.intent === 'resume') {
+    const current = signalPostBot.getStatus();
+    if ((parsed.intent === 'pause' && !current.paused) || (parsed.intent === 'resume' && current.paused)) {
+      signalPostBot.togglePause();
+    }
+    const updated = signalPostBot.getStatus();
+    res.json({
+      intent: parsed.intent,
+      reply: updated.paused
+        ? 'Autonomous scheduled bot digests are now PAUSED. Run /resume anytime to re-enable automatic delivery.'
+        : `Autonomous scheduled bot digests are now ACTIVE (every ${updated.intervalMinutes} minutes).`,
+      sourceEmailIds: [],
+      provider: 'bot-command',
+    });
+    return;
+  }
+
+  if (parsed.intent === 'digest') {
+    res.json({
+      intent: parsed.intent,
+      reply: formatTelegramDigest(emails),
+      sourceEmailIds: emails
+        .filter((e) => e.category !== 'Spam' && e.category !== 'Promotional')
+        .slice(0, 6)
+        .map((e) => e.id),
+      provider: 'bot-command',
+    });
+    return;
+  }
+
+  if (parsed.intent === 'urgent') {
+    const urgentIds = emails
+      .filter((e) => (e.priority === 'critical' || e.priority === 'high' || e.category === 'Urgent') && e.category !== 'Spam')
+      .slice(0, 6)
+      .map((e) => e.id);
+    res.json({
+      intent: parsed.intent,
+      reply: formatTelegramUrgent(emails),
+      sourceEmailIds: urgentIds,
+      provider: 'bot-command',
+    });
+    return;
+  }
+
+  if (parsed.intent === 'deadlines') {
+    const deadlineIds = emails
+      .filter((e) => Boolean(e.deadlineLabel) && e.category !== 'Spam')
+      .slice(0, 6)
+      .map((e) => e.id);
+    res.json({
+      intent: parsed.intent,
+      reply: formatTelegramDeadlines(emails),
+      sourceEmailIds: deadlineIds,
+      provider: 'bot-command',
+    });
+    return;
+  }
+
+  if (parsed.intent === 'unread') {
+    const unreadIds = emails
+      .filter((e) => e.unread && e.category !== 'Spam')
+      .slice(0, 6)
+      .map((e) => e.id);
+    res.json({
+      intent: parsed.intent,
+      reply: formatTelegramUnread(emails),
+      sourceEmailIds: unreadIds,
+      provider: 'bot-command',
+    });
+    return;
+  }
+
+  // Natural-language AI Q&A
+  if (defaultAiProvider.isConfigured() && emails.length > 0) {
+    try {
+      const ctx: AskInboxEmailContext[] = emails.map((e) => ({
+        id: e.id,
+        senderName: e.senderName,
+        senderEmail: e.senderEmail,
+        subject: e.subject,
+        dateLabel: e.timeLabel || e.receivedAt.slice(0, 10),
+        category: e.category,
+        priority: e.priority,
+        aiSummary: e.aiSummary,
+        bodyExcerpt: e.snippet,
+        deadlineLabel: e.deadlineLabel,
+      }));
+      const aiResult = await defaultAiProvider.answerInboxQuestion(parsed.query, ctx, []);
+      res.json({
+        intent: 'ask',
+        reply: truncateTelegramMessage(sanitizeForTelegram(aiResult.answer)),
+        sourceEmailIds: aiResult.sourceEmailIds,
+        provider: aiResult.provider,
+      });
+      return;
+    } catch {
+      // Seamless local fallback below
+    }
+  }
+
+  const local = answerBotQuestionLocally(parsed.query, emails);
+  res.json({
+    intent: 'ask',
+    reply: local.answer,
+    sourceEmailIds: local.sourceEmailIds,
+    provider: 'demo-fallback',
+  });
+});
+
+/**
+ * Triggers an immediate Telegram digest push strictly to the server-configured TELEGRAM_CHAT_ID.
+ * Never returns raw email content in the HTTP response.
+ */
+app.post('/api/bot/trigger-telegram', async (_req: Request, res: Response) => {
+  try {
+    const result = await signalPostBot.pushDigestNow();
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to push Telegram digest.';
+    res.status(502).json({ ok: false, sentCount: 0, message });
+  }
+});
+
+/**
+ * Pauses or resumes the autonomous background bot scheduler.
+ */
+app.post('/api/bot/toggle-pause', (_req: Request, res: Response) => {
+  res.json(signalPostBot.togglePause());
+});
+
+/**
+ * Links the currently signed-in SignalPost email account (Gmail OAuth, Read-Only IMAP, or Email OTP)
+ * strictly in server memory so the Telegram Bot scans the EXACT same email the user signed in with.
+ */
+app.post('/api/bot/link-account', async (req: Request, res: Response) => {
+  const mode = String(req.body?.mode || '').trim().toLowerCase();
+  const linkedAt = new Date().toISOString();
+
+  if (mode === 'gmail') {
+    const accessToken = String(req.body?.accessToken || '').trim();
+    if (!accessToken || accessToken.length < 20) {
+      res.status(400).json({ error: 'INVALID_TOKEN', message: 'Valid Google access token is required.' });
+      return;
+    }
+
+    try {
+      // Verify token authenticity directly with Google Gmail profile endpoint (prevents email spoofing)
+      const profileResp = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        redirect: 'error',
+      });
+      if (!profileResp.ok) {
+        res.status(401).json({
+          error: 'AUTH_REVOKED',
+          message: 'Could not verify Google OAuth token with Gmail.',
+        });
+        return;
+      }
+      const profile = (await profileResp.json()) as { emailAddress?: string };
+      const verifiedEmail = String(profile.emailAddress || '').trim().toLowerCase();
+      if (!isValidEmailAddress(verifiedEmail)) {
+        res.status(400).json({ error: 'INVALID_PROFILE', message: 'Could not determine Gmail email address.' });
+        return;
+      }
+
+      const status = signalPostBot.linkAccount({
+        mode: 'gmail',
+        email: verifiedEmail,
+        accessToken,
+        linkedAt,
+      });
+      res.json({ ok: true, status });
+      return;
+    } catch {
+      res.status(502).json({ error: 'GMAIL_VERIFY_FAILED', message: 'Failed to verify Gmail session.' });
+      return;
+    }
+  }
+
+  if (mode === 'imap') {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const appPassword = String(req.body?.appPassword || '').trim();
+    const imapHost = String(req.body?.imapHost || 'imap.gmail.com').trim().toLowerCase();
+
+    if (!isValidEmailAddress(email) || appPassword.length < 4) {
+      res.status(400).json({ error: 'INVALID_IMAP_CREDENTIALS', message: 'Valid IMAP email and app password are required.' });
+      return;
+    }
+
+    const hostCheck = await assertPublicImapHost(imapHost, 993);
+    if (hostCheck.ok === false) {
+      res.status(400).json({ error: 'INVALID_IMAP_HOST', message: hostCheck.message });
+      return;
+    }
+
+    const status = signalPostBot.linkAccount({
+      mode: 'imap',
+      email,
+      appPassword,
+      imapHost: hostCheck.host,
+      linkedAt,
+    });
+    res.json({ ok: true, status });
+    return;
+  }
+
+  if (mode === 'otp') {
+    const sessionToken = String(req.body?.sessionToken || '').trim();
+    const session = verifyCollectorSessionToken(sessionToken, OTP_SESSION_SECRET);
+    if (!session) {
+      res.status(401).json({ error: 'AUTH_REVOKED', message: 'Valid Email OTP session token is required.' });
+      return;
+    }
+    const cfg = getCollectorConfig();
+    if (!cfg.configured) {
+      res.status(503).json({ error: 'COLLECTOR_NOT_CONFIGURED', message: 'Collector mailbox is not configured on the server.' });
+      return;
+    }
+    const forwardingAddress = buildPlusForwardingAddress(cfg.email, session.tag);
+    const isCollectorOwner = session.email.toLowerCase() === cfg.email.toLowerCase();
+
+    const status = signalPostBot.linkAccount({
+      mode: 'otp',
+      email: session.email,
+      forwardingAddress,
+      isCollectorOwner,
+      linkedAt,
+    });
+    res.json({ ok: true, status });
+    return;
+  }
+
+  res.status(400).json({ error: 'INVALID_MODE', message: 'Supported modes: gmail, imap, otp.' });
+});
+
+/**
+ * Unlinks the signed-in email account from the Telegram Bot immediately upon sign-out.
+ */
+app.post('/api/bot/unlink-account', (_req: Request, res: Response) => {
+  res.json({ ok: true, status: signalPostBot.unlinkAccount() });
+});
+
 async function startServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
@@ -1641,6 +1974,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`SignalPost server listening on http://localhost:${PORT}`);
+    void signalPostBot.start();
   });
 }
 

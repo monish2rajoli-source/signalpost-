@@ -1,5 +1,5 @@
-import { maskSensitiveData, stripActiveLinks } from './security';
-import type { EmailAttachmentMeta, EphemeralEmailThread } from './types';
+import { maskSensitiveData, stripActiveLinks } from './security.ts';
+import type { EmailAttachmentMeta, EphemeralEmailThread } from './types.ts';
 
 export interface GmailFetchError extends Error {
   code?: string;

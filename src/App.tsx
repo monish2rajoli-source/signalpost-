@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
+  Bot,
   CalendarClock,
   ExternalLink,
   Home,
@@ -36,6 +37,7 @@ import {
   initAuth,
   logout,
 } from './lib/auth';
+import { registerAndroidBackHandler, syncAndroidStatusBar } from './lib/androidBridge';
 import { executeUserCommand } from './lib/commands';
 import {
   buildSampleClassifiedItems,
@@ -84,6 +86,7 @@ import type {
   EphemeralEmailThread,
   MinimalAgentState,
 } from './lib/types';
+import { AiBotView } from './components/AiBotView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AskInboxView } from './components/AskInboxView';
 import { CommandConsole } from './components/CommandConsole';
@@ -99,12 +102,14 @@ import { LandingPage } from './components/LandingPage';
 import { LegalPage } from './components/LegalPage';
 import { OtpConnectModal } from './components/OtpConnectModal';
 import { OverviewView } from './components/OverviewView';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { RulesSettingsView } from './components/RulesSettingsView';
 import { ToastContainer, type ToastMessage } from './components/ToastContainer';
 
 type AppRoute = 'landing' | 'preview' | 'dashboard' | 'privacy' | 'terms';
 type DashboardTab =
   | 'overview'
+  | 'bot'
   | 'digest'
   | 'inbox'
   | 'important'
@@ -236,21 +241,27 @@ export default function App() {
   });
 
   const [route, setRoute] = useState<AppRoute>(() => {
-    if (typeof window === 'undefined') return 'landing';
+    if (typeof window === 'undefined') return 'dashboard';
     const pathname = window.location.pathname.toLowerCase();
     if (pathname === '/privacy' || pathname === '/privacy-policy') return 'privacy';
     if (pathname === '/terms' || pathname === '/terms-of-service') return 'terms';
+    if (pathname === '/about' || pathname === '/home') return 'landing';
     const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') return 'dashboard';
     if (params.get('preview') === '1') return 'preview';
-    return 'landing';
+    return 'dashboard';
   });
 
   const navigateRoute = useCallback((next: AppRoute) => {
     setRoute(next);
     if (typeof window !== 'undefined') {
       const nextPath =
-        next === 'privacy' ? '/privacy' : next === 'terms' ? '/terms' : '/';
+        next === 'privacy'
+          ? '/privacy'
+          : next === 'terms'
+          ? '/terms'
+          : next === 'landing'
+          ? '/about'
+          : '/';
       if (window.location.pathname !== nextPath) {
         window.history.pushState({}, '', nextPath);
       }
@@ -265,8 +276,10 @@ export default function App() {
         setRoute('privacy');
       } else if (pathname === '/terms' || pathname === '/terms-of-service') {
         setRoute('terms');
-      } else {
+      } else if (pathname === '/about' || pathname === '/home') {
         setRoute('landing');
+      } else {
+        setRoute('dashboard');
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -305,7 +318,22 @@ export default function App() {
     };
   });
 
-  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [activeTab, setActiveTab] = useState<DashboardTab>(() => {
+    if (typeof window === 'undefined') return 'bot';
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    const valid: DashboardTab[] = [
+      'bot',
+      'overview',
+      'digest',
+      'inbox',
+      'important',
+      'deadlines',
+      'ask',
+      'analytics',
+      'settings',
+    ];
+    return valid.includes(tab as DashboardTab) ? (tab as DashboardTab) : 'bot';
+  });
   const [selectedDigestId, setSelectedDigestId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -333,6 +361,7 @@ export default function App() {
   const [reminderOverrides, setReminderOverrides] = useState<Record<string, number>>({});
   const [askChatTurns, setAskChatTurns] = useState<InboxChatTurn[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [botStatusVersion, setBotStatusVersion] = useState(0);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -350,7 +379,52 @@ export default function App() {
     } catch {
       // Ignore storage quota issues
     }
+    void syncAndroidStatusBar(theme);
   }, [theme]);
+
+  // Native Android hardware Back button handling
+  useEffect(() => {
+    return registerAndroidBackHandler(() => {
+      if (activeEmailModal) {
+        setActiveEmailModal(null);
+        return true;
+      }
+      if (otpModalOpen) {
+        setOtpModalOpen(false);
+        return true;
+      }
+      if (imapModalOpen) {
+        setImapModalOpen(false);
+        return true;
+      }
+      if (importModalOpen) {
+        setImportModalOpen(false);
+        return true;
+      }
+      if (mobileNavOpen) {
+        setMobileNavOpen(false);
+        return true;
+      }
+      if (route !== 'dashboard') {
+        navigateRoute('dashboard');
+        return true;
+      }
+      if (activeTab !== 'bot') {
+        setActiveTab('bot');
+        return true;
+      }
+      return false;
+    });
+  }, [
+    activeEmailModal,
+    activeTab,
+    imapModalOpen,
+    importModalOpen,
+    mobileNavOpen,
+    navigateRoute,
+    otpModalOpen,
+    route,
+  ]);
 
   const pushToast = useCallback(
     (title: string, description?: string, tone: ToastMessage['tone'] = 'info') => {
@@ -702,6 +776,61 @@ export default function App() {
     void runDigestCycle('auto', undefined, undefined, true);
   };
 
+  // Automatically link the signed-in SignalPost email to the Telegram Bot
+  useEffect(() => {
+    let cancelled = false;
+    const syncAccountToBot = async () => {
+      try {
+        if (hasToken) {
+          const token = getAccessToken();
+          if (token) {
+            await fetch('/api/bot/link-account', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mode: 'gmail', accessToken: token }),
+            });
+            if (!cancelled) setBotStatusVersion((v) => v + 1);
+            return;
+          }
+        }
+        if (imapEmail) {
+          const creds = getImapSession();
+          if (creds) {
+            await fetch('/api/bot/link-account', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                mode: 'imap',
+                email: creds.email,
+                appPassword: creds.appPassword,
+                imapHost: creds.host,
+              }),
+            });
+            if (!cancelled) setBotStatusVersion((v) => v + 1);
+            return;
+          }
+        }
+        if (otpSession?.sessionToken) {
+          await fetch('/api/bot/link-account', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: 'otp',
+              sessionToken: otpSession.sessionToken,
+            }),
+          });
+          if (!cancelled) setBotStatusVersion((v) => v + 1);
+        }
+      } catch {
+        // Non-blocking bot link sync
+      }
+    };
+    void syncAccountToBot();
+    return () => {
+      cancelled = true;
+    };
+  }, [hasToken, imapEmail, otpSession, user?.email]);
+
   const handleDisconnect = async () => {
     await logout();
     clearImapSession();
@@ -710,7 +839,9 @@ export default function App() {
     setOtpSessionState(null);
     setUser(null);
     setHasToken(false);
-    pushToast('Account disconnected', 'Switched back to Demo Mode safely.', 'info');
+    await fetch('/api/bot/unlink-account', { method: 'POST' }).catch(() => {});
+    setBotStatusVersion((v) => v + 1);
+    pushToast('Account disconnected', 'Unlinked from Telegram Bot and switched to Demo Mode.', 'info');
   };
 
   const handleDigestImportedThreads = async (rawThreads: EphemeralEmailThread[]) => {
@@ -902,6 +1033,7 @@ export default function App() {
           onOpenPrivacy={() => navigateRoute('privacy')}
           onOpenTerms={() => navigateRoute('terms')}
         />
+        <OfflineIndicator />
         <ToastContainer
           toasts={toasts}
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
@@ -920,6 +1052,7 @@ export default function App() {
           onNavigateHome={() => navigateRoute('landing')}
           onSwitchKind={(nextKind) => navigateRoute(nextKind)}
         />
+        <OfflineIndicator />
         <ToastContainer
           toasts={toasts}
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
@@ -941,6 +1074,7 @@ export default function App() {
             setActiveTab('overview');
           }}
         />
+        <OfflineIndicator />
         <ToastContainer
           toasts={toasts}
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
@@ -956,6 +1090,7 @@ export default function App() {
     icon: typeof LayoutDashboard;
     counter?: number;
   }> = [
+    { id: 'bot', label: 'AI Bot', icon: Bot },
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'digest', label: 'Daily Digest', icon: Sparkles },
     { id: 'inbox', label: 'Inbox', icon: Mail, counter: workspaceEmails.filter((e) => e.unread).length },
@@ -1052,14 +1187,39 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setRoute('landing');
+              navigateRoute('landing');
               closeDrawer?.();
             }}
             className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#131D3A]"
           >
             <Home className="h-4 w-4 shrink-0" />
-            <span>Public Home</span>
+            <span>About SignalPost</span>
           </button>
+          <div className="flex items-center gap-3 px-3 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            <a
+              href="/privacy"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateRoute('privacy');
+                closeDrawer?.();
+              }}
+              className="hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+            >
+              Privacy
+            </a>
+            <span aria-hidden="true">·</span>
+            <a
+              href="/terms"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateRoute('terms');
+                closeDrawer?.();
+              }}
+              className="hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+            >
+              Terms
+            </a>
+          </div>
         </div>
       </nav>
 
@@ -1144,13 +1304,13 @@ export default function App() {
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 flex h-15 items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#070B18]/90 backdrop-blur-md px-4 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-20 flex h-15 items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#070B18]/90 backdrop-blur-md px-3 sm:px-6">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
-              className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 lg:hidden"
+              className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 lg:hidden shrink-0"
             >
               <Menu className="h-5 w-5" />
             </button>
@@ -1158,12 +1318,14 @@ export default function App() {
               <span className="font-[var(--font-display)] font-bold text-slate-900 dark:text-white whitespace-nowrap">
                 SignalPost
               </span>
-              <span className="text-slate-400" aria-hidden="true">/</span>
-              <span className="text-slate-600 dark:text-slate-400 truncate">{activeNavLabel}</span>
+              <span className="hidden sm:inline text-slate-400" aria-hidden="true">/</span>
+              <span className="hidden sm:inline text-slate-600 dark:text-slate-400 truncate">
+                {activeNavLabel}
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={toggleTheme}
@@ -1173,24 +1335,29 @@ export default function App() {
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
+            <PWAInstallButton compact />
+
             <button
               type="button"
               onClick={() => setImportModalOpen(true)}
               disabled={isScanning}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E152B] px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#152040] disabled:opacity-60 whitespace-nowrap"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E152B] px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#152040] disabled:opacity-60 whitespace-nowrap"
             >
               <Upload className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Import .eml</span>
+              <span>Import .eml</span>
             </button>
 
             <button
               type="button"
               onClick={() => void runDigestCycle('auto', undefined, undefined, true)}
               disabled={isScanning}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-              {isScanning ? 'Syncing…' : isLiveConnected ? 'Sync Inbox' : 'Refresh Digest'}
+              <span className="sm:hidden">{isScanning ? 'Sync…' : 'Sync'}</span>
+              <span className="hidden sm:inline">
+                {isScanning ? 'Syncing…' : isLiveConnected ? 'Sync Inbox' : 'Refresh Digest'}
+              </span>
             </button>
           </div>
         </header>
@@ -1267,7 +1434,7 @@ export default function App() {
         )}
 
         {/* Main Workspace Viewport */}
-        <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6">
+        <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 pt-4 pb-24 sm:px-6 sm:py-6 lg:pb-6">
           {activeTab === 'overview' && (
             <OverviewView
               emails={workspaceEmails}
@@ -1283,6 +1450,19 @@ export default function App() {
               onConnectGmail={() => void handleGoogleSignIn()}
               onOpenOtpConnect={() => setOtpModalOpen(true)}
               onSyncNow={() => void runDigestCycle('auto', undefined, undefined, true)}
+            />
+          )}
+
+          {activeTab === 'bot' && (
+            <AiBotView
+              emails={workspaceEmails}
+              isDemoMode={isDemoMode}
+              connectedLabel={connectedEmailLabel}
+              statusRefreshKey={botStatusVersion}
+              onSelectEmail={setActiveEmailModal}
+              onNotify={(title, description, variant) =>
+                pushToast(title, description, variant || 'info')
+              }
             />
           )}
 
@@ -1485,6 +1665,47 @@ export default function App() {
         onConnected={handleOtpConnected}
         onScanNow={() => void runDigestCycle('auto', undefined, undefined, true)}
       />
+      {/* Native-Style Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Bottom Navigation"
+        className="fixed bottom-0 inset-x-0 z-30 flex items-center justify-around border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0A1022]/95 backdrop-blur-md px-1 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:hidden"
+      >
+        {(
+          [
+            { id: 'bot', label: 'AI Bot', icon: Bot },
+            { id: 'inbox', label: 'Inbox', icon: Mail, counter: workspaceEmails.filter((e) => e.unread).length },
+            { id: 'digest', label: 'Digest', icon: Sparkles },
+            { id: 'deadlines', label: 'Tasks', icon: CalendarClock, counter: activeDeadlinesRemaining },
+            { id: 'settings', label: 'Settings', icon: Settings },
+          ] as Array<{ id: DashboardTab; label: string; icon: typeof Bot; counter?: number }>
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              aria-current={active ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl px-3 py-1.5 min-w-[60px] transition-colors ${
+                active
+                  ? 'text-indigo-600 dark:text-indigo-400'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="h-5 w-5" aria-hidden="true" />
+              <span className="text-[10px] font-semibold tracking-tight">{item.label}</span>
+              {typeof item.counter === 'number' && item.counter > 0 && (
+                <span className="absolute top-1 right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-bold text-white tabular-nums">
+                  {item.counter > 9 ? '9+' : item.counter}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      <OfflineIndicator />
       <ToastContainer
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}

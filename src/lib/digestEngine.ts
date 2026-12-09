@@ -1,4 +1,4 @@
-import { detectPromptInjection, maskSensitiveData, stripActiveLinks } from './security';
+import { detectPromptInjection, maskSensitiveData, stripActiveLinks } from './security.ts';
 import type {
   AgentConfig,
   ClassificationOverride,
@@ -12,7 +12,7 @@ import type {
   UrgentAlert,
   WaitingOnOtherItem,
   WeeklyRollup,
-} from './types';
+} from './types.ts';
 
 function matchesRuleToken(value: string, token: string): boolean {
   const cleanToken = token.trim().toLowerCase();

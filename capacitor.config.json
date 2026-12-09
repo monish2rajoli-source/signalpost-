@@ -1,0 +1,21 @@
+{
+  "appId": "app.signalpost.aibot",
+  "appName": "SignalPost AI Bot",
+  "webDir": "dist",
+  "server": {
+    "url": "https://ais-pre-oxmephto55v7zuyhbarvwc-86077782848.asia-southeast1.run.app/?tab=bot",
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": [
+      "ais-pre-oxmephto55v7zuyhbarvwc-86077782848.asia-southeast1.run.app",
+      "accounts.google.com",
+      "gen-lang-client-0351412564.firebaseapp.com"
+    ]
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 800,
+      "backgroundColor": "#070B18"
+    }
+  }
+}

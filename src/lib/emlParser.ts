@@ -1,6 +1,6 @@
-import { maskSensitiveData, stripActiveLinks } from './security';
-import { decodeBase64UrlUtf8, parseFromHeader } from './gmailClient';
-import type { EmailAttachmentMeta, EphemeralEmailThread } from './types';
+import { maskSensitiveData, stripActiveLinks } from './security.ts';
+import { decodeBase64UrlUtf8, parseFromHeader } from './gmailClient.ts';
+import type { EmailAttachmentMeta, EphemeralEmailThread } from './types.ts';
 
 function decodeQuotedPrintable(input: string): string {
   const unfolded = input.replace(/=\r?\n/g, '');

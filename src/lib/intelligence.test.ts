@@ -40,6 +40,17 @@ import {
   validateSmtpHost,
 } from './otpCollector';
 import {
+  answerBotQuestionLocally,
+  formatTelegramDeadlines,
+  formatTelegramDigest,
+  formatTelegramUnread,
+  formatTelegramUrgent,
+  isAuthorizedTelegramChat,
+  maskChatId,
+  parseBotCommand,
+  type BotEmailSummary,
+} from './botEngine';
+import {
   deriveForwardingTag,
   generateSixDigitOtp,
   hashOtpCode,
@@ -797,6 +808,93 @@ test('shouldAcceptCollectorMessage supports Gmail forwarding headers, collector-
     true
   );
 });
+
+test('botEngine parses slash commands, Telegram mentions, natural language queries, and enforces strict owner Chat ID allowlist', () => {
+  assert.deepEqual(parseBotCommand('/digest'), { intent: 'digest', query: '' });
+  assert.deepEqual(parseBotCommand('/digest@SignalPostAIBot'), { intent: 'digest', query: '' });
+  assert.deepEqual(parseBotCommand('/urgent'), { intent: 'urgent', query: '' });
+  assert.deepEqual(parseBotCommand('/deadlines'), { intent: 'deadlines', query: '' });
+  assert.deepEqual(parseBotCommand('/unread'), { intent: 'unread', query: '' });
+  assert.deepEqual(parseBotCommand('/pause'), { intent: 'pause', query: '' });
+  assert.deepEqual(parseBotCommand('/resume'), { intent: 'resume', query: '' });
+  assert.deepEqual(parseBotCommand('/status'), { intent: 'status', query: '' });
+  assert.deepEqual(parseBotCommand('/ask What did Dr. Kulkarni send?'), {
+    intent: 'ask',
+    query: 'What did Dr. Kulkarni send?',
+  });
+  assert.deepEqual(parseBotCommand('Any bank alerts today?'), {
+    intent: 'ask',
+    query: 'Any bank alerts today?',
+  });
+  assert.deepEqual(parseBotCommand(''), { intent: 'help', query: '' });
+
+  // Strict fail-closed Chat ID gate
+  assert.equal(isAuthorizedTelegramChat(123456789, ''), false);
+  assert.equal(isAuthorizedTelegramChat(123456789, undefined), false);
+  assert.equal(isAuthorizedTelegramChat(987654321, '123456789'), false);
+  assert.equal(isAuthorizedTelegramChat('123456789; DROP TABLE', '123456789'), false);
+  assert.equal(isAuthorizedTelegramChat(123456789, '123456789'), true);
+  assert.equal(isAuthorizedTelegramChat('-100998877', '-100998877'), true);
+
+  assert.equal(maskChatId('123456789'), '•••6789');
+  assert.equal(maskChatId(''), 'Not set');
+});
+
+test('botEngine sanitizes OTPs/cards/links in Telegram briefings, obeys 4096-char ceiling, and answers locally', () => {
+  const sample: BotEmailSummary[] = [
+    {
+      id: 'm1',
+      senderName: 'CloudInfra Billing',
+      senderEmail: 'billing@cloudinfra.io',
+      subject: 'Payment declined on card 4532-1111-2222-4242 — OTP 904812',
+      receivedAt: '2026-12-08T10:00:00Z',
+      timeLabel: '10:00 AM',
+      unread: true,
+      category: 'Finance',
+      priority: 'critical',
+      snippet: 'Verify at https://billing.cloudinfra.io/pay before Friday 5 PM',
+      aiSummary: 'Auto-payment declined on 4532-1111-2222-4242. OTP 904812. Visit https://billing.cloudinfra.io/pay',
+      deadlineLabel: 'Friday 5 PM',
+    },
+    {
+      id: 'm2',
+      senderName: 'Promo Store',
+      senderEmail: 'deals@promo.io',
+      subject: '50% off weekend flash sale',
+      receivedAt: '2026-12-08T09:00:00Z',
+      timeLabel: '09:00 AM',
+      unread: false,
+      category: 'Promotional',
+      priority: 'low',
+      snippet: 'Big weekend discounts',
+      aiSummary: 'Promotional newsletter',
+    },
+  ];
+
+  const digest = formatTelegramDigest(sample);
+  assert.ok(digest.length <= 4096);
+  assert.equal(digest.includes('904812'), false);
+  assert.equal(digest.includes('4532-1111-2222-4242'), false);
+  assert.equal(digest.includes('https://'), false);
+  assert.ok(digest.includes('[link: billing.cloudinfra.io]'));
+  assert.ok(digest.includes('4242'));
+  assert.ok(digest.includes('Noise filtered: 1'));
+
+  const urgent = formatTelegramUrgent(sample);
+  assert.ok(urgent.includes('CloudInfra Billing'));
+  assert.equal(urgent.includes('Promo Store'), false);
+
+  const deadlines = formatTelegramDeadlines(sample);
+  assert.ok(deadlines.includes('Friday 5 PM'));
+
+  const unread = formatTelegramUnread(sample);
+  assert.ok(unread.includes('Unread Emails (1)'));
+
+  const qa = answerBotQuestionLocally('Any payment deadlines?', sample);
+  assert.ok(qa.sourceEmailIds.includes('m1'));
+  assert.equal(qa.answer.includes('904812'), false);
+});
+
 
 
 
